@@ -1,0 +1,20 @@
+namespace chain
+
+// A dependent chain, not a matrix multiply. Vary a byte every iteration
+// so an optimizer cannot hoist the widening products out of the loop.
+pub fn main() {
+    let a: [u8; 32] = [255u8; 32]
+    let b = std.simd.i8x32.splat(std.i8.black_box(-127i8))
+    let acc = std.simd.i32x8.splat(0i32)
+    for i in 0..16777216 {
+        a[0] = std.u8.black_box((i & 255u64).to_u8())
+        acc = std.simd.u8x32.usdot(acc, std.simd.u8x32.from_array(a), b)
+    }
+    // Each byte value appears 65,536 times in lane zero's first column.
+    let fixed = (-127i32 * 255i32).wrapping_mul(16777216i32)
+    let varying = (-127i32 * 32640i32).wrapping_mul(65536i32)
+    for k in 0..8 {
+        let last = if k == 0 { varying } else { fixed }
+        assert acc.lane(k) == fixed.wrapping_mul(3i32).wrapping_add(last)
+    }
+}

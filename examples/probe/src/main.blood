@@ -1,0 +1,35 @@
+namespace probe
+
+pub fn main() {
+    let state = std.u64.black_box(7640891576956012809u64)
+    for seed in 0..516 {
+        let a: [u8; 32] = [0u8; 32]
+        let b: [i8; 32] = [0i8; 32]
+        let lo: [u8; 16] = [0u8; 16]
+        let rhs: [i8; 16] = [0i8; 16]
+        for i in 0..32 {
+            state = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+            a[i] = if seed < 2 { 255u8 } else if seed == 2 { 0u8 } else if seed == 3 { i.to_u8() } else { (state >> 56).to_u8() }
+            state = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+            b[i] = if seed == 0 { -128i8 } else if seed == 1 { 127i8 } else { ((state >> 56).to_i32() - 128i32).to_i8() }
+            if i < 16 {
+                lo[i] = std.u8.black_box(a[i])
+                rhs[i] = std.i8.black_box(b[i])
+            }
+        }
+        let acc: [i32; 8] = [std.i32.MIN, std.i32.MAX, -1i32, 7i32, -400i32, 300i32, 0i32, 42i32]
+        let narrow = std.simd.u8x16.usdot(std.simd.i32x4.from_array([acc[0], acc[1], acc[2], acc[3]]),
+            std.simd.u8x16.from_array(lo), std.simd.i8x16.from_array(rhs)).to_array()
+        let wide = std.simd.u8x32.usdot(std.simd.i32x8.from_array(acc),
+            std.simd.u8x32.from_array(a), std.simd.i8x32.from_array(b)).to_array()
+        for k in 0..8 {
+            let sum = acc[k]
+            for j in 0..4 {
+                let at = k * 4 + j
+                sum = sum.wrapping_add(std.i32.black_box(a[at].to_i32() * b[at].to_i32()))
+            }
+            assert wide[k] == sum
+            if k < 4 { assert narrow[k] == sum }
+        }
+    }
+}

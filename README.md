@@ -1,0 +1,48 @@
+# blood-vnni
+
+An independent experiment in selecting **AVX-VNNI without AVX-512** for
+Blood's unsigned-byte × signed-byte dot product. Target: Linux x86-64.
+
+For lane `k`, add the four products starting at byte `4*k` to the incoming
+`i32`, wrapping modulo 2³². Saturating intermediate sums change the answer.
+The [patch](patches/blood-0.0.20.patch) selects VEX `vpdpbusd` for 16 and
+32 bytes at compile time. It preserves the widening fallback and leaves
+64-byte vectors to the existing paths. No runtime dispatch.
+
+**Experimental.** [Evidence and limits](docs/results.md) ·
+[Upstream feature request draft](docs/feature-request.md) · [MIT](LICENSE)
+
+## Reproduce
+
+Use a trusted Blood 0.0.20 executable, Bash, GNU patch, Clang/LLVM 23
+(including `llvm-objdump`) and an AVX2 Linux host. Run from the repo root.
+The script checks the archive digest and works in a fresh `out/` directory.
+
+```sh
+export BLOOD=/absolute/path/to/blood
+export SOURCE="$PWD/out/blood.tar.gz"
+mkdir -p out
+curl -fL https://codeload.github.com/anomalyco/blood/tar.gz/aca318dd3399d2e5fd63f1c4ac201eb34419c615 -o "$SOURCE"
+bash tools/check fallback
+```
+
+This uses the stock compiler with the patched source standard library.
+On an **AVX-VNNI** host, build the patched compiler and run both paths:
+
+```sh
+BLOOD_THREADS=4 BLOOD_JOBS=4 bash tools/check bootstrap
+# Or reuse a compiler built with this exact patch:
+PATCHED=/absolute/path/to/stage1 bash tools/check native
+```
+
+`tools/check` checks disassembly before executing the native binaries.
+The [probe](examples/probe/src/main.blood) checks both widths against a
+scalar oracle. The [benchmark](benchmarks/src/main.blood) checks eight
+final sums after 2²⁴ dependent updates. Pass the printed artifact directory
+to `python3 tools/compare.py out/native.XXXXXXXX` once per build. It writes
+`pairs.csv` for 12 alternating process pairs after one warmup per arm.
+Wall time includes launch and vector preparation. CPU and peak RSS come
+from Linux `wait4`. This measures a dependency chain, not model throughput.
+
+The patch targets **v0.0.20 only**. Newer upstream sources already expose
+`usdot`; don't apply the standard-library additions there.

@@ -1,0 +1,217 @@
+--- a/compiler/codegen/simd_target.blood
++++ b/compiler/codegen/simd_target.blood
+@@ -58,6 +58,7 @@
+     priv f16c: bool = false
+     priv fma: bool = false
+     priv avx2: bool = false
++    priv avxvnni: bool = false
+     priv avx512f: bool = false
+     priv avx512bw: bool = false
+     priv avx512dq: bool = false
+@@ -220,6 +221,7 @@
+         f16c: tier >= 2u8,
+         fma: tier >= 2u8,
+         avx2: tier >= 2u8,
++        avxvnni: cpu == "alderlake" || cpu == "raptorlake",
+         avx512f: tier >= 3u8,
+         avx512bw: tier >= 3u8,
+         avx512dq: tier >= 3u8,
+@@ -279,7 +281,11 @@
+             "avx" => { st.sse = true; st.sse2 = true; st.sse3 = true; st.ssse3 = true; st.sse41 = true; st.sse42 = true; st.avx = true }
+             "f16c" => { st.sse = true; st.sse2 = true; st.sse3 = true; st.ssse3 = true; st.sse41 = true; st.sse42 = true; st.avx = true; st.f16c = true }
+             "fma" => { st.sse = true; st.sse2 = true; st.sse3 = true; st.ssse3 = true; st.sse41 = true; st.sse42 = true; st.avx = true; st.fma = true }
+-            "avx2" => { st.sse = true; st.sse2 = true; st.sse3 = true; st.ssse3 = true; st.sse41 = true; st.sse42 = true; st.avx = true; st.avx2 = true }
++            "avx2" | "avxvnni" => {
++                st.sse = true; st.sse2 = true; st.sse3 = true; st.ssse3 = true
++                st.sse41 = true; st.sse42 = true; st.avx = true; st.avx2 = true
++                if feat == "avxvnni" { st.avxvnni = true }
++            }
+             "avx512f" => x86_enable_avx512f(mut st)
+             "avx512bw" => { x86_enable_avx512f(mut st); st.avx512bw = true }
+             "avx512dq" => { x86_enable_avx512f(mut st); st.avx512dq = true }
+@@ -305,6 +311,7 @@
+             "f16c" => { st.f16c = false; x86_clear_avx512(mut st) }
+             "fma" => { st.fma = false; x86_clear_avx512(mut st) }
+             "avx2" => { st.avx2 = false; x86_clear_avx512(mut st) }
++            "avxvnni" => st.avxvnni = false
+             "avx512f" => x86_clear_avx512(mut st)
+             "avx512bw" => { st.avx512bw = false; st.avx512vbmi2 = false; st.avx512bitalg = false }
+             "avx512dq" => st.avx512dq = false
+@@ -318,6 +325,8 @@
+             _ => ()
+         }
+     }
++    // Clearing a prerequisite loses VNNI even if AVX2 is later restored.
++    if !st.avx2 { st.avxvnni = false }
+ }
+ 
+ priv fn x86_has_later_same(entries: [FeatureEntry], idx: u64) -> bool {
+@@ -363,7 +372,7 @@
+ priv fn x86_is_known_feature(feat: str) -> bool {
+     match feat {
+         "sse" | "sse2" | "sse3" | "ssse3" | "sse4.1" | "sse4.2"
+-            | "avx" | "f16c" | "fma" | "avx2" | "avx512f" | "avx512bw"
++            | "avx" | "f16c" | "fma" | "avx2" | "avxvnni" | "avx512f" | "avx512bw"
+             | "avx512dq" | "avx512cd" | "avx512vl" | "avx512vbmi2"
+             | "avx512vnni" | "avx512bitalg"
+             | "pclmul" | "evex512" => true
+@@ -865,6 +874,12 @@
+     std.text.join(parts, ",")
+ }
+ 
++/// Compile-time AVX-VNNI selection only. VEX forms need neither AVX-512 nor VL.
++pub fn target_has_avx_vnni(target: LlvmTarget, attrs: TargetCpuAttrs, width_bytes: u64) -> bool {
++    if !is_x86_64_target(target) || (width_bytes != 16u64 && width_bytes != 32u64) { return false }
++    x86_eval_attrs(attrs).avxvnni
++}
++
+ /// Whether the x86-64 target has AVX-512 VNNI active for a `width_bytes`-byte (`16|32|64`)
+ /// `vpdpbusd` intrinsic. Requires `avx512vl` for 16/32 bytes and forbids `-evex512` for 64 bytes.
+ pub fn target_has_avx512_vnni(target: LlvmTarget, attrs: TargetCpuAttrs, width_bytes: u64) -> bool {
+--- a/compiler/llvm/simd/lane_ops.blood
++++ b/compiler/llvm/simd/lane_ops.blood
+@@ -301,7 +301,10 @@
+     let av = load_lane_value(mut out, mut fe, ctx.c.f, args[1], in_vt, lane_align(ap.align))
+     let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], in_vt, lane_align(bp.align))
+     let n = fresh_tmp(mut fe)
+-    if (ctx.c.simd_features & TARGET_FEATURE_AVX512_VNNI) != 0u16 || target_has_avx512_vnni(ctx.c.target, ctx.c.target_attrs, n_bytes) {
++    // LLVM shares the narrow vpdpbusd intrinsics between VEX and EVEX.
++    if (ctx.c.simd_features & TARGET_FEATURE_AVX512_VNNI) != 0u16
++        || target_has_avx512_vnni(ctx.c.target, ctx.c.target_attrs, n_bytes)
++        || target_has_avx_vnni(ctx.c.target, ctx.c.target_attrs, n_bytes) {
+         let bits = n_bytes * 8u64
+         let name = "llvm.x86.avx512.vpdpbusd.$bits"
+         // LLVM 18 and 21 require `<N/4 x i32>` operands; LLVM 23 silently auto-upgrades them to `<N x i8>`.
+--- a/compiler/llvm/llvm_simd_dot_tests.blood
++++ b/compiler/llvm/llvm_simd_dot_tests.blood
+@@ -423,6 +423,53 @@
+     assert target_has_avx512_vnni(lx, z4_nobw, 64u64) && !target_has_avx512_vbmi2(lx, z4_nobw, 64u64)
+ }
+ 
++test "AVX-VNNI is independent of AVX-512 and requires AVX2 and narrow lanes" {
++    let lx = LlvmTarget.X86_64Linux
++    let flags: Vec<str> = ["-mno-avxvnni", "-mavxvnni", "-mno-avx512f"]
++    let attrs = TargetCpuAttrs { cpu: "x86-64-v3", features: x86_driver_feature_attrs(flags.view_of()) }
++    assert attrs.features == "+avxvnni,-avx512f"
++    for w in [16u64, 32u64] {
++        assert target_has_avx_vnni(lx, attrs, w) && !target_has_avx512_vnni(lx, attrs, w)
++        assert target_has_avx_vnni(lx, TargetCpuAttrs { cpu: "alderlake", features: "-avx512vl" }, w)
++        assert !target_has_avx_vnni(LlvmTarget.Aarch64Linux, attrs, w)
++        assert !target_has_avx_vnni(lx, TargetCpuAttrs { cpu: "x86-64-v4" }, w)
++        for off in ["-avxvnni", "-avx2,+avx2", "-avx,+avx2", "-sse,+avx2"] {
++            assert !target_has_avx_vnni(lx, TargetCpuAttrs { cpu: "raptorlake", features: off.clone() }, w)
++        }
++    }
++    assert !target_has_avx_vnni(lx, attrs, 64u64)
++}
++
++test "UsDot AVX-VNNI emits VEX vpdpbusd without AVX-512 and honors explicit disable" {
++    provide { std.os.Libc } {
++        let cc = ir_judge_cc(); assert cc != ""
++        let triple = "x86_64-unknown-linux-gnu"
++        for n in [16u32, 32u32, 64u32] {
++            let unit = ir_probe_unit(usdot_wire(n, triple, 0x9300u64 + n.to_u64()), [])?
++            unit.simd_isa = SimdIsa.X86Avx2
++            unit.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3", features: "+avxvnni,-avx512f" }
++            let ir = emit_fn_unit(unit)?
++            if n == 64u32 {
++                assert !ir.contains("vpdpbusd") && ir.contains("%lusd_m_")
++                continue
++            }
++            assert ir.contains("@llvm.x86.avx512.vpdpbusd.${n * 8u32}")
++            let asm = dot_compile_asm(cc, "usdot_vex_$n", triple, ["-O3", "-march=x86-64-v3", "-mavxvnni", "-mno-avx512f"], ir)?
++            let reg = if n == 16u32 { "%xmm" } else { "%ymm" }
++            assert asm.contains("vpdpbusd") && !asm.contains("vpdpbusds")
++            for line in asm.split("\n") {
++                if line.contains("vpdpbusd") { assert line.contains("{vex}") && line.contains(reg) }
++            }
++            let off = ir_probe_unit(usdot_wire(n, triple, 0x9400u64 + n.to_u64()), [])?
++            off.simd_isa = SimdIsa.X86Avx2
++            off.target_attrs = TargetCpuAttrs { cpu: "alderlake", features: "-avxvnni" }
++            let fallback = emit_fn_unit(off)?
++            assert !fallback.contains("vpdpbusd") && fallback.contains("%lusd_m_")
++            assert !dot_compile_asm(cc, "usdot_off_$n", triple, ["-O3", "-march=alderlake", "-mno-avxvnni"], fallback)?.contains("vpdpbusd")
++        }
++    }
++}
++
+ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/evex512) are active and clang lowers cleanly" {
+     let widths: [u32; 3] = [16u32, 32u32, 64u32]
+ 
+--- a/std/simd.blood
++++ b/std/simd.blood
+@@ -186,6 +186,9 @@
+ /// dotprod is enabled, else widening vector multiply-add). `255 * 255 * 4 = 260100` fits
+ /// exactly in `u16`/`u32` before adding `acc`.
+ pub fn std.simd.u8x16.udot(acc: simd<u32, 4>, a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u32, 4> = @intrinsic("simd_udot");
++/// Lane k adds four unsigned-by-signed products starting at byte 4*k to acc[k],
++/// wrapping modulo 2^32 without intermediate saturation.
++pub fn std.simd.u8x16.usdot(acc: simd<i32, 4>, a: simd<u8, 16>, b: simd<i8, 16>) -> simd<i32, 4> = @intrinsic("simd_usdot");
+ /// The smaller lane of each pair.
+ @inline pub fn std.simd.u8x16.min(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { std.simd.u8x16.select(a < b, a, b) }
+ /// The larger lane of each pair.
+@@ -202,6 +205,8 @@
+ }
+ 
+ pub fn std.simd.u8x32.splat(x: u8) -> simd<u8, 32> = @intrinsic("simd_splat");
++/// Eight wrapping i32 sums of four consecutive unsigned-by-signed products plus acc.
++pub fn std.simd.u8x32.usdot(acc: simd<i32, 8>, a: simd<u8, 32>, b: simd<i8, 32>) -> simd<i32, 8> = @intrinsic("simd_usdot");
+ pub fn std.simd.u8x32.from_array(a: [u8; 32]) -> simd<u8, 32> = @intrinsic("simd_from_array");
+ pub fn std.simd.u8x32.to_array(v: simd<u8, 32>) -> [u8; 32] = @intrinsic("simd_to_array");
+ /// Lane `i`. Traps `bounds_check` unless `i < 32`.
+--- a/std/simd_tests.blood
++++ b/std/simd_tests.blood
+@@ -1036,7 +1036,35 @@
+     for k in 0..4 { assert got[k] == ref_sdot_lane(0i32, mix, mixb, k) }
+ }
+ 
+-test "sdot/udot match the scalar wrapping sum over 512 deterministic byte seeds" {
++test "usdot wraps without saturating, preserving groups of four in both widths" {
++    let hi = std.simd.u8x16.splat(255u8)
++    let neg = std.simd.u8x16.usdot(std.simd.i32x4.splat(std.i32.MIN), hi, std.simd.i8x16.splat(-128i8))
++    let pos = std.simd.u8x16.usdot(std.simd.i32x4.splat(std.i32.MAX), hi, std.simd.i8x16.splat(127i8))
++    for k in 0..4 {
++        assert neg.lane(k) == std.i32.MAX - 130559i32
++        assert pos.lane(k) == std.i32.MIN + 129539i32
++    }
++    for seed in 0..512 {
++        let a: [u8; 32] = [0u8; 32]
++        let b: [i8; 32] = [0i8; 32]
++        for i in 0..32 {
++            a[i] = simd_seed_byte(seed, i)
++            b[i] = (simd_seed_byte(seed + 17u64, i).to_i32() - 128i32).to_i8()
++        }
++        let acc = std.simd.i32x8.from_array([std.i32.MIN, std.i32.MAX, 0i32, 1i32, -2i32, 3i32, -4i32, 5i32])
++        let got = std.simd.u8x32.usdot(acc, std.simd.u8x32.from_array(a), std.simd.i8x32.from_array(b)).to_array()
++        for k in 0..8 {
++            let sum = acc.lane(k)
++            for j in 0..4 {
++                let i = k * 4 + j
++                sum = std.i32.wrapping_add(sum, a[i].to_i32() * b[i].to_i32())
++            }
++            assert got[k] == sum
++        }
++    }
++}
++
++test "sdot/udot/usdot match the scalar wrapping sum over 512 deterministic byte seeds" {
+     for seed in 0..512 {
+         let a: [i8; 16] = [0i8; 16]
+         let b: [i8; 16] = [0i8; 16]
+@@ -1054,9 +1082,16 @@
+         let got: [i32; 4] = std.simd.i8x16.sdot(acc, std.simd.i8x16.from_array(a), std.simd.i8x16.from_array(b)).to_array()
+         let accu: simd<u32, 4> = std.simd.u32x4.from_array([seed.to_u32(), seed.to_u32() * 5u32, 0u32, 1u32])
+         let gotu: [u32; 4] = std.simd.u8x16.udot(accu, std.simd.u8x16.from_array(ua), std.simd.u8x16.from_array(ub)).to_array()
++        let mixed = std.simd.u8x16.usdot(acc, std.simd.u8x16.from_array(ua), std.simd.i8x16.from_array(b)).to_array()
+         for k in 0..4 {
+             assert got[k] == ref_sdot_lane(acc.lane(k), a, b, k)
+             assert gotu[k] == ref_udot_lane(accu.lane(k), ua, ub, k)
++            let sum = acc.lane(k)
++            for j in 0..4 {
++                let i = k * 4 + j
++                sum = std.i32.wrapping_add(sum, ua[i].to_i32() * b[i].to_i32())
++            }
++            assert mixed[k] == sum
+         }
+     }
+ }

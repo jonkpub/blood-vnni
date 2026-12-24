@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${1:-fallback}
+case $mode in fallback|native|bootstrap) ;; *) exit 2 ;; esac
+seed=$(realpath "${BLOOD:?set BLOOD to the v0.0.20 compiler path}")
+archive=$(realpath "${SOURCE:?set SOURCE to the pinned source tarball}")
+printf '%s  %s\n' f190dd17180b4f2a09e2c2ee963a582f0af60ea47419f6ec4484ab26d456e0d4 "$archive" | sha256sum -c -
+mkdir -p out
+work=$(mktemp -d "$PWD/out/$mode.XXXXXXXX")
+echo "Artifacts: $work"
+mkdir "$work/source" "$work/app"
+tar -xzf "$archive" --strip-components=1 -C "$work/source"
+patch --batch --forward -d "$work/source" -p1 --fuzz=0 < patches/blood-0.0.20.patch
+cp -r examples/probe benchmarks "$work/source/std" "$work/app/"
+echo 'Workspace { members: ["probe", "benchmarks", "std"] }' > "$work/app/workspace.blood"
+export BLOOD_TOOLCHAIN=local BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE=0
+unset BLOOD_CPU BLOOD_DB
+cc=$seed
+if [[ $mode == bootstrap ]]; then
+    cd "$work/source"
+    sh tools/stage-bootstrap-ws.sh "$work/compiler"
+    cd "$work/compiler"
+    cc=$work/stage1
+    "$seed" build blood.drive.main -o "$cc"
+elif [[ $mode == native ]]; then
+    cc=$(realpath "${PATCHED:?set PATCHED to the patched compiler}")
+fi
+"$cc" --version
+cd "$work/app"
+for cpu in fallback native; do
+    if [[ $cpu == fallback ]]; then
+        export BLOOD_CPU=-mavx2
+    else
+        [[ $mode != fallback ]] || break
+        export BLOOD_CPU=-mavxvnni
+    fi
+    for entry in probe chain; do
+        bin="$work/$entry-$cpu"
+        "$cc" --db "$work/db-$cpu" build "$entry.main" -o "$bin"
+        llvm-objdump -d "$bin" > "$bin.asm"
+        if [[ $cpu == fallback ]]; then
+            if grep -q vpdpbusd "$bin.asm"; then exit 1; fi
+        else
+            if grep -Eq 'vpdpbusds|: 62 .*vpdpbusd' "$bin.asm"; then exit 1; fi
+            grep -Eq ': c4 .*vpdpbusd[[:space:]].*%ymm' "$bin.asm"
+            if [[ $entry == probe ]]; then
+                grep -Eq ': c4 .*vpdpbusd[[:space:]].*%xmm' "$bin.asm"
+            fi
+            grep -qw avx_vnni /proc/cpuinfo
+        fi
+        BLOOD_RT_POISON=1 BLOOD_RT_NOCACHE=1 "$bin"
+        echo "PASS: $entry $cpu"
+    done
+done
