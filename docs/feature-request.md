@@ -3,10 +3,11 @@
 **Problem**
 
 On x86-64 CPUs with AVX-VNNI but no AVX-512, mixed-sign byte products
-can use VEX `vpdpbusd`. At [this upstream revision](https://github.com/anomalyco/blood/blob/f6db8c4725ca3ee11d68fec2fb6afad2f689c3a2/compiler/llvm/simd/lane_ops.blood),
+can use VEX `vpdpbusd`. In [v0.0.22](https://github.com/anomalyco/blood/blob/v0.0.22/compiler/llvm/simd/lane_ops.blood),
 the explicit LLVM dot-product branch checks AVX-512 VNNI. The
-[public API](https://github.com/anomalyco/blood/blob/f6db8c4725ca3ee11d68fec2fb6afad2f689c3a2/std/simd.blood)
-already exposes `usdot`. This is a target-selection request.
+public API exposes `usdot` in [v0.0.21](https://github.com/anomalyco/blood/blob/v0.0.21/std/simd.blood)
+and [v0.0.22](https://github.com/anomalyco/blood/blob/v0.0.22/std/simd.blood),
+unlike v0.0.20. This is a target-selection request.
 
 **Proposed behavior**
 

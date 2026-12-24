@@ -48,5 +48,18 @@ to `python3 tools/compare.py out/native.XXXXXXXX` once per build. It writes
 Wall time includes launch and vector preparation. CPU and peak RSS come
 from Linux `wait4`. This measures a dependency chain, not model throughput.
 
-The patch targets **v0.0.20 only**. Newer upstream sources already expose
-`usdot`; don't apply the standard-library additions there.
+## Which releases need the patch?
+
+The patch targets **v0.0.20 only**. The public API and the machine
+instructions selected by the compiler are separate questions.
+
+| Upstream release | Public mixed-sign `usdot` |
+|---|---|
+| [v0.0.20](https://github.com/anomalyco/blood/blob/v0.0.20/std/simd.blood) | Absent. Only same-sign `sdot` and `udot`; this patch adds 16 and 32 bytes. |
+| [v0.0.21](https://github.com/anomalyco/blood/blob/v0.0.21/std/simd.blood) | 16, 32 and 64 bytes |
+| [v0.0.22](https://github.com/anomalyco/blood/blob/v0.0.22/std/simd.blood) | 16, 32 and 64 bytes |
+
+The [v0.0.22 LLVM emitter](https://github.com/anomalyco/blood/blob/v0.0.22/compiler/llvm/simd/lane_ops.blood)
+still gates its explicit `vpdpbusd` path on AVX-512 VNNI. That is a source
+observation, not a benchmark of v0.0.22. Don't apply the v0.0.20 backport
+to either newer release.
