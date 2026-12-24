@@ -12,6 +12,10 @@ The [patch](patches/blood-0.0.20.patch) selects VEX `vpdpbusd` for 16 and
 **Experimental.** [Evidence and limits](docs/results.md) ·
 [Upstream feature request draft](docs/feature-request.md) · [MIT](LICENSE)
 
+The patched compiler passed the native and fallback probes. On one
+dependency-chain microbenchmark, AVX-VNNI reduced wall time by a median
+24.72% across [108 matched pairs](docs/chain.csv).
+
 ## Reproduce
 
 Use a trusted Blood 0.0.20 executable, Bash, GNU patch, Clang/LLVM 23
